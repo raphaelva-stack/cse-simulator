@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+  <link rel="icon" href="data:,">
+  <title>CSE Simulator : la visite du magasin de Nice</title>
+  <style>
+    :root{color-scheme:dark;--red:#e0262e;--gold:#ffc83d;--green:#3ed598;--ink:#fbf6ea}
+    *{box-sizing:border-box;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+    html,body{height:100%;margin:0;overflow:hidden;background:#1a1633;color:var(--ink);font-family:Arial,sans-serif}
+    #app{height:100dvh;max-width:520px;margin:auto;display:flex;flex-direction:column;padding:env(safe-area-inset-top) 8px env(safe-area-inset-bottom)}
+    header{height:48px;display:flex;align-items:center;gap:8px}
+    header b{flex:1;color:var(--gold);letter-spacing:1px;font-size:13px}
+    button{border:0;border-radius:12px;color:white;cursor:pointer;font-weight:800;touch-action:manipulation}
+    header button{height:38px;padding:0 10px;background:#2a2450}
+    #stage{position:relative;flex:1;min-height:0;display:grid;place-items:center}
+    canvas{display:block;width:min(100%,360px);height:min(100%,480px);object-fit:contain;background:#bfe3f5;border-radius:10px}
+    #controls{height:128px;display:grid;grid-template-columns:1fr 1.35fr;gap:10px;padding-top:8px}
+    #fire,#alert{font-size:18px}
+    #alert{background:var(--red);box-shadow:0 6px 0 #7d1015}
+    #fire{background:#3a6fd8;box-shadow:0 6px 0 #1f3f86}
+    #alert:active,#fire:active{transform:translateY(4px)}
+    .overlay{position:absolute;inset:0;z-index:5;display:none;place-items:center;background:#120f26ed;text-align:center;padding:22px}
+    .overlay.on{display:grid}
+    .card{max-width:390px}
+    h1{color:var(--gold);font-size:32px;line-height:1.05;text-shadow:4px 4px var(--red);margin:0 0 18px}
+    h2{font-size:20px;margin:12px 0}
+    p{line-height:1.45}
+    .primary{background:var(--red);box-shadow:0 5px 0 #7d1015;min-height:56px;padding:12px 22px;font-size:17px}
+    .stats{display:flex;justify-content:center;gap:24px;margin:18px}
+    .stats b{display:block;color:var(--gold);font-size:28px}
+  </style>
+</head>
+<body>
+<div id="app">
+  <header><b>CSE SIMULATOR</b><button id="mute">Son : oui</button><button id="pause">Pause</button></header>
+  <div id="stage">
+    <canvas id="game" width="360" height="480"></canvas>
+    <div class="overlay on" id="title"><div class="card">
+      <h1>CSE<br>SIMULATOR</h1><h2>La visite du magasin de Nice</h2>
+      <button class="primary" id="start">Toucher pour commencer</button>
+      <p>Jeu parodique en pixel art</p>
+    </div></div>
+    <div class="overlay" id="end"><div class="card">
+      <h1>Bilan de la visite</h1><h2 id="titleEnd"></h2>
+      <div class="stats"><div><b id="scoreEnd">0</b>attaques repoussées</div><div><b id="alertEnd">0</b>droits d'alerte</div></div>
+      <button class="primary" id="again">Rejouer</button>
+    </div></div>
+  </div>
+  <div id="controls"><button id="alert">DROIT<br>D'ALERTE</button><button id="fire">TIRER</button></div>
+</div>
+<script>
+const cv=document.getElementById('game'),ctx=cv.getContext('2d');
+const W=360,H=480,GY=414;
+let ac,master,muted=false,mode='title',last=0,t=0,spawn=1,spawn2=1.1;
+let score=0,alerts=0,charge=0,inv=0,duck=0,jumps=0,vy=0,y=GY,shots=[],haz=[],pickups=[];
+let boss=null,bossHP=40,bossT=0;
+const $=s=>document.querySelector(s),rnd=(a,b)=>a+Math.random()*(b-a);
+function audio(){
+  if(ac)return;
+  ac=new (window.AudioContext||webkitAudioContext)();
+  master=ac.createGain();master.gain.value=.15;master.connect(ac.destination);
+}
+function beep(f=440,d=.08,kind='square'){
+  if(!ac||muted)return;
+  const o=ac.createOscillator(),g=ac.createGain();
+  o.type=kind;o.frequency.value=f;g.gain.setValueAtTime(.4,ac.currentTime);g.gain.exponentialRampToValueAtTime(.001,ac.currentTime+d);
+  o.connect(g);g.connect(master);o.start();o.stop(ac.currentTime+d);
+}
+function reset(){
+  t=0;spawn=.8;spawn2=1.1;score=0;alerts=0;charge=0;inv=0;duck=0;jumps=0;vy=0;y=GY;
+  shots=[];haz=[];pickups=[];boss=null;bossHP=40;bossT=0;mode='play';
+  $('#title').classList.remove('on');$('#end').classList.remove('on');
+}
+$('#start').onclick=()=>{audio();ac.resume();reset()};
+$('#again').onclick=reset;
+$('#pause').onclick=()=>{if(mode==='play'){mode='pause';$('#pause').textContent='Reprendre'}else if(mode==='pause'){mode='play';$('#pause').textContent='Pause'}};
+$('#mute').onclick=()=>{muted=!muted;if(master)master.gain.value=muted?0:.15;$('#mute').textContent='Son : '+(muted?'non':'oui')};
+function jump(){if(mode==='play'&&jumps<2){vy=jumps?-470:-540;jumps++;y+=vy*.01;duck=0;beep(380,.08)}}
+function crouch(){if(mode==='play'){duck=.65;if(y<GY)vy=650}}
+function fire(){
+  if(mode!=='play')return;
+  shots.push({x:58,y:y-62,vx:420});
+  beep(820,.05);
+}
+$('#fire').addEventListener('pointerdown',e=>{e.preventDefault();if(charge>=1)superFire();else{fire();$('#fire').dataset.firing='1'}});
+$('#fire').addEventListener('pointerup',()=>{$('#fire').dataset.firing=''});
+$('#fire').addEventListener('pointerleave',()=>{$('#fire').dataset.firing=''});
+$('#alert').addEventListener('pointerdown',e=>{e.preventDefault();alertHero()});
+const stage=$('#stage');
+stage.addEventListener('pointerup',e=>{
+  if(e.target.tagName==='CANVAS'){
+    const r=cv.getBoundingClientRect(),sy=(e.clientY-r.top)/r.height;
+    if(sy>.58)crouch();else jump();
+  }
+});
+addEventListener('keydown',e=>{if(e.code==='ArrowUp'||e.code==='Space')jump();if(e.code==='ArrowDown')crouch();if(e.code==='KeyF')fire();if(e.code==='KeyA')alertHero();if(e.code==='KeyP'){mode=mode==='play'?'pause':'play'}});
+function alertHero(){
+  if(mode!=='play'||alerts>99)return;
+  alerts++;beep(150,.18,'sawtooth');beep(220,.18,'sawtooth');
+  for(const h of haz){if(h.x>-20&&h.x<W){h.dead=true;score++}}
+  if(boss){bossHP=Math.max(0,bossHP-3)}
+}
+function superFire(){
+  if(charge<1||mode!=='play')return;
+  charge=0;
+  for(const h of haz)h.dead=true;
+  for(let i=0;i<18;i++)pickups.push({x:rnd(90,300),y:rnd(250,390),life:1.2});
+  score+=haz.filter(h=>h.dead).length;
+  beep(120,.3,'triangle');
+}
+function spawnHazard(){
+  const kind=['cagette','palette','client'][Math.floor(Math.random()*3)];
+  const h={kind,x:W+20,y:GY-(kind==='palette'?26:kind==='cagette'?20:58),w:kind==='palette'?46:28,h:kind==='palette'?26:kind==='cagette'?20:58,dead:false};
+  haz.push(h);
+}
+function update(dt){
+  t+=dt;
+  inv=Math.max(0,inv-dt);duck=Math.max(0,duck-dt);
+  vy+=1500*dt;y+=vy*dt;
+  if(y>=GY){y=GY;vy=0;jumps=0}
+  if($('#fire').dataset.firing==='1'&&(t%0.32<dt))fire();
+  charge=Math.min(1,charge+dt/12);
+  spawn-=dt;if(spawn<=0&&!boss){spawn=rnd(1.05,1.8);spawnHazard()}
+  spawn2-=dt;if(spawn2<=0&&!boss){spawn2=rnd(.8,1.5);pickups.push({x:W+10,y:rnd(300,390),life:6})}
+
+  if(t>42&&t<43&&!boss){boss={x:265,hp:bossHP};beep(80,.5,'sawtooth')}
+  if(t>=43||boss){
+    if(!boss)boss={x:265,hp:bossHP};
+    bossT+=dt;boss.x=255+18*Math.sin(bossT*1.2);bossHP=boss.hp||bossHP;
+    boss.at=(boss.at||1.8)-dt;
+    if(boss.at<=0){boss.at=rnd(1.4,2.2);haz.push({kind:'bullet',x:boss.x,y:GY-88,w:22,h:22,dead:false,vx:-155})}
+  }
+  for(const s of shots){s.x+=s.vx*dt;if(s.x>W)s.dead=true}
+  for(const h of haz){
+    h.x+=(h.vx||-135)*dt;
+    if(h.x<-60||h.dead)h.dead=true;
+    if(!h.dead&&hitBox({x:h.x,y:h.y,w:h.w,h:h.h},playerBox())){hit()}
+  }
+  for(const s of shots){
+    for(const h of haz){
+      if(!h.dead&&!s.dead&&hitBox(s,{x:h.x,y:h.y,w:h.w,h:h.h})){h.dead=true;s.dead=true;score++;charge=Math.min(1,charge+.05);beep(300,.04)}
+    }
+    if(boss&&!s.dead&&hitBox(s,{x:boss.x,y:GY-96,w:48,h:96})){s.dead=true;boss.hp=(boss.hp||bossHP)-1;bossHP=boss.hp;beep(180,.05,'sawtooth')}
+  }
+  for(const p of pickups){
+    p.x-=135*dt;p.life-=dt;
+    if(p.life<=0)p.dead=true;
+    if(hitBox({x:p.x,y:p.y,w:20,h:18},playerBox())){p.dead=true;score++;charge=Math.min(1,charge+.08);beep(880,.05)}
+  }
+  shots=shots.filter(s=>!s.dead);haz=haz.filter(h=>!h.dead);pickups=pickups.filter(p=>!p.dead);
+  if(boss&&bossHP<=0)finish();
+  if(charge>=1&&mode==='play')$('#fire').title='Super tir prêt';
+}
+function playerBox(){return{x:38,y:y-(duck>0?34:70),w:28,h:duck>0?34:70}}
+function hitBox(a,b){return a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y}
+function hitTest(a,b){return a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y}
+function hit(){ 
+  if(inv>0)return;
+  inv=1.2;score=Math.max(0,score-1);beep(90,.2,'sawtooth');
+}
+// Replace the first loop collision block through a local check
+function finish(){
+  mode='end';$('#scoreEnd').textContent=score;$('#alertEnd').textContent=alerts;
+  $('#titleEnd').textContent=alerts>=10?'Alerte-woman légendaire':'Élu(e) de combat';
+  $('#end').classList.add('on');beep(523,.12);setTimeout(()=>beep(659,.12),130);setTimeout(()=>beep(784,.25),260);
+}
+function drawStore(){
+  ctx.fillStyle='#eadfc8';ctx.fillRect(0,0,W,GY);
+  ctx.fillStyle='#4aa7d7';ctx.fillRect(0,0,W,105);
+  ctx.fillStyle='#fff';ctx.fillRect(0,100,W,4);
+  ctx.fillStyle='#3ed598';for(let x=-40-(t*20%220);x<W;x+=110){ctx.fillRect(x,150,75,15);ctx.fillRect(x+10,165,55,15)}
+  ctx.fillStyle='#d5bd9a';ctx.fillRect(0,GY,W,H-GY);
+  ctx.fillStyle='#8a6a46';for(let x=-30-(t*135%150);x<W;x+=150){ctx.fillRect(x,GY-150,110,150);ctx.fillStyle='#b5652b';for(let i=0;i<4;i++)ctx.fillRect(x+8+i*25,GY-130,18,45);ctx.fillStyle='#8a6a46'}
+  ctx.fillStyle='#e0262e';ctx.fillRect(220-(t*135%180),70,90,18);ctx.fillStyle='#fff';ctx.font='12px Arial';ctx.fillText('VRAC',245-(t*135%180),84);
+}
+function person(x,y,skin='#f1c7a5',shirt='#5966d8',alt=false){
+  ctx.fillStyle=skin;ctx.fillRect(x+8,y-54,28,25);
+  ctx.fillStyle='#302018';ctx.fillRect(x+6,y-58,32,8);
+  ctx.fillStyle=shirt;ctx.fillRect(x+5,y-32,34,34);
+  ctx.fillStyle='#252137';ctx.fillRect(x+8,y+2,10,14);ctx.fillRect(x+24,y+2,10,14);
+  ctx.fillStyle='#111';ctx.fillRect(x+11,y-44,4,4);ctx.fillRect(x+29,y-44,4,4);
+  if(alt){ctx.fillStyle='#e0262e';ctx.fillRect(x+5,y-34,34,5)}
+}
+function draw(){
+  ctx.setTransform(1,0,0,1,0,0);
+  ctx.clearRect(0,0,W,H);drawStore();
+  ctx.fillStyle='#1a1633';ctx.fillRect(0,0,W,36);ctx.fillStyle='#ffc83d';ctx.font='bold 12px Arial';ctx.fillText('Heures : '+score,12,23);ctx.fillText('Alerte : '+alerts,W-90,23);
+  ctx.fillStyle='#111';ctx.fillRect(120,8,120,10);ctx.fillStyle='#3ed598';ctx.fillRect(120,8,120*charge,10);
+  for(const p of pickups){ctx.fillStyle='#ffc83d';ctx.beginRect?ctx.beginRect():ctx.beginPath();ctx.fillRect(p.x,p.y,20,18);ctx.fillStyle='#e0262e';ctx.fillRect(p.x+6,p.y+4,8,10)}
+  for(const h of haz){
+    ctx.save();ctx.translate(h.x,h.y);
+    if(h.kind==='palette'){ctx.fillStyle='#b07a3a';ctx.fillRect(0,12,h.w,5);ctx.fillRect(5,0,36,12)}
+    else if(h.kind==='cagette'){ctx.fillStyle='#c08a4a';ctx.fillRect(0,0,28,20);ctx.fillStyle='#e0262e';ctx.fillRect(3,3,7,7);ctx.fillStyle='#3ed598';ctx.fillRect(18,3,7,7)}
+    else if(h.kind==='bullet'){ctx.fillStyle='#fff';ctx.fillRect(0,0,22,22);ctx.fillStyle='#e0262e';ctx.font='bold 11px Arial';ctx.fillText('!',10,15)}
+    else{person(0,58,'#d6a27d',h.x%2?'#d35400':'#2980b9',true)}
+    ctx.restore();
+  }
+  if(boss){
+    ctx.fillStyle='#0d0b1f';ctx.fillRect(70,46,220,10);ctx.fillStyle='#e0262e';ctx.fillRect(70,46,220*Math.max(0,bossHP)/40,10);
+    person(boss.x,GY,'#f6e2d6','#4a4f5a',true);
+  }
+  if(inv>0&&Math.floor(inv*12)%2===0)ctx.globalAlpha=.35;
+  person(38,y,'#f1c7a5','#5966d8',false);ctx.globalAlpha=1;
+  if(charge>=1){ctx.fillStyle='#ffc83d';ctx.globalAlpha=.25+.15*Math.sin(t*8);ctx.beginPath();ctx.arc(54,y-36,42,0,7);ctx.fill();ctx.globalAlpha=1}
+  for(const s of shots){ctx.fillStyle='#fff';ctx.fillRect(s.x,s.y,12,6)}
+  ctx.fillStyle='#fff';ctx.font='bold 12px Arial';ctx.fillText('Tirer maintenu : tire automatiquement',70,454);
+}
+function loop(now){
+  const dt=Math.min(.035,(now-last)/1000||0);last=now;
+  if(mode==='play')update(dt);
+  draw();requestAnimationFrame(loop);
+}
+// Le super tir remplace le tir dès que la jauge est pleine.
+$('#fire').onclick=()=>{if(charge>=1&&mode==='play')superFire()};
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
